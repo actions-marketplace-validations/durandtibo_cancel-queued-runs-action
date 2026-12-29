@@ -1,0 +1,38 @@
+# Mutations applied to scripts/cancel.sh by dev/mutation_check.sh.
+#
+# One mutation per line:  name@@test file(s) in tests/@@sed -E expression
+#
+# The expression must change the script into valid bash, and the tests listed
+# must fail with the mutated script. Lines starting with # and empty lines are
+# ignored. Use only the portable subset of sed (-E, no \t): it runs with GNU and
+# BSD sed.
+#
+# One mutation per decision that defines the action (never cancel too much,
+# idempotent, exact contract). Each expression is anchored on a short token (an
+# operator, a name), not on a whole line, so that a refactoring keeps it valid.
+# If the list grows over 25, the script grew again.
+
+select_stale: a run exactly max age old is selected (<= instead of <)@@select_stale.bats@@s/updated_at < \$c/updated_at <= $c/
+select_stale: a run younger than the cutoff is kept@@select_stale.bats@@s/map\(select\(\.updated_at < \$c\)\)/./
+select_stale: duplicates are not removed@@select_stale.bats main.bats@@s/unique_by\(\.id\)/./
+select_stale: the runs are not sorted, oldest first@@select_stale.bats main.bats@@s/sort_by\(\.updated_at\)/./
+cutoff: the age is computed in minutes, not hours@@select_stale.bats@@s/\$h \* 3600/$h * 60/
+cancel_all: the dry run sends requests@@cancel_all.bats@@s/"\$DRY_RUN" = true \]; then$/"$DRY_RUN" = never ]; then/
+cancel_run: a 404 or a 409 is a failure@@cancel_run.bats@@s/\[\[ \$code == 404 \|\| \$code == 409 \]\]/[[ $code == 000 ]]/
+cancel_all: a rate limit does not stop the loop@@cancel_all.bats main.bats@@s/stop=true$/stop=false/
+cancel_run: force-cancel is also sent after a 404 or a 409@@cancel_run.bats@@s/if \[\[ \$code == 404 \|\| \$code == 409 \]\]; then/if false; then/
+cancel_run: force-cancel is sent to a run that is not old enough@@cancel_run.bats@@s/ && \[ "\$2" -gt [^]]*\]/ \&\& true/
+cancel_run: force-cancel threshold >= instead of >@@cancel_run.bats@@s/\[ "\$2" -gt \$\(\(\(MAX_AGE_HOURS/[ "$2" -ge $(((MAX_AGE_HOURS/
+cancel_run: the buffer is ignored@@cancel_run.bats@@s/MAX_AGE_HOURS \+ FORCE_BUFFER_HOURS\)/MAX_AGE_HOURS)/
+cancel_run: a 403 about a rate limit is a plain failure@@cancel_run.bats@@s/grep -qi 'rate limit'/grep -qi 'no such text'/
+main: fail_on_error false is ignored@@main.bats@@s/\[ "\$FAIL_ON_ERROR" = true \]/true/
+require: any boolean is accepted@@validate.bats@@s/\[\[ \$value == true \|\| \$value == false \]\]/true/
+require: a positive integer may be 0@@validate.bats@@s/pint\) \[\[ \$value =~ \^\[1-9\]/pint) [[ $value =~ ^[0-9]/
+list_stale: a status listed twice is requested twice@@list_stale.bats@@s/case "\$seen" in \*" \$status "\*\) continue ;; esac//
+list_stale: the branch and event filters are dropped@@list_stale.bats main.bats@@s/extra\+=\(-f "(branch|event)=\$(BRANCH|EVENT)"\)/:/
+list_stale: the created filter is dropped@@list_stale.bats main.bats@@s/-f "created=<\$1"//
+cancel_all: no pause between two requests@@cancel_all.bats@@s/then sleep 1; fi/then :; fi/
+write_outputs: the cancelled run ids are not written@@outputs.bats main.bats@@s/cancelled-run-ids=%s\\n/cancelled-run-ids=\\n/
+validate_all: a missing tool does not stop the script@@main.bats@@/Required command not found/{n;s/return 1/:/;}
+validate_all: max-age-hours has no upper bound@@main.bats validate.bats@@s/pint 87600/pint/
+main: the dry run summary does not list the eligible runs@@main.bats@@s/select\(length > 0\)/select(length < 0)/

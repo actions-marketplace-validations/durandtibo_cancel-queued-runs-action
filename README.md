@@ -1,263 +1,153 @@
 # 🧹 Cancel Queued Runs Action
 
-<p align="center">
-    <a href="https://github.com/durandtibo/cancel-queued-runs-action/actions/workflows/ci.yaml">
-        <img alt="CI" src="https://github.com/durandtibo/cancel-queued-runs-action/actions/workflows/ci.yaml/badge.svg">
-    </a>
-    <a href="https://github.com/durandtibo/cancel-queued-runs-action/actions/workflows/nightly-tests.yaml">
-        <img alt="Nightly Tests" src="https://github.com/durandtibo/cancel-queued-runs-action/actions/workflows/nightly-tests.yaml/badge.svg">
-    </a>
-    <a href="https://github.com/durandtibo/cancel-queued-runs-action/blob/main/LICENSE">
-        <img alt="License" src="https://img.shields.io/badge/License-BSD_3--Clause-blue.svg">
-    </a>
-</p>
+[![CI](https://github.com/durandtibo/cancel-queued-runs-action/actions/workflows/ci.yaml/badge.svg)](https://github.com/durandtibo/cancel-queued-runs-action/actions/workflows/ci.yaml)
+[![Nightly](https://github.com/durandtibo/cancel-queued-runs-action/actions/workflows/nightly.yaml/badge.svg)](https://github.com/durandtibo/cancel-queued-runs-action/actions/workflows/nightly.yaml)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/durandtibo/cancel-queued-runs-action/badge)](https://scorecard.dev/viewer/?uri=github.com/durandtibo/cancel-queued-runs-action)
+[![License](https://img.shields.io/badge/license-BSD--3--Clause-blue)](LICENSE)
+[![Latest release](https://img.shields.io/github/v/tag/durandtibo/cancel-queued-runs-action?label=release)](https://github.com/durandtibo/cancel-queued-runs-action/tags)
 
-Automatically cancel GitHub Actions workflow runs that have been **queued longer than a configurable
-number of hours**. This helps keep your repository’s workflow queue clean and prevents long-running
-backlogs.
-
----
-
-## 📋 Table of Contents
-
-- [Features](#-features)
-- [Prerequisites](#-prerequisites)
-- [Usage](#-usage)
-- [Inputs](#-inputs)
-- [Examples](#-examples)
-- [How It Works](#-how-it-works)
-- [Troubleshooting](#-troubleshooting)
-- [FAQ](#-faq)
-- [Limitations](#-limitations)
-- [Contributing](#-contributing)
-- [Changelog](#-changelog)
-- [License](#license)
-
----
-
-## 🚀 Features
-
-- Cancels workflow runs stuck in the **queued** state
-- Configurable maximum queue age (in hours)
-- Lightweight composite action
-- Works with private and public repositories
-- Requires only the GitHub-provided `GITHUB_TOKEN`
-
----
-
-## 📋 Prerequisites
-
-This action requires:
-
-- **GitHub Token**: The action needs `actions:write` permission to cancel workflow runs. The default
-  `GITHUB_TOKEN` provided by GitHub Actions has this permission.
-- **GitHub CLI**: Pre-installed on all GitHub-hosted runners (ubuntu-latest, macos-latest, etc.)
-- **Shell Environment**: Works on both Linux (GNU) and macOS (BSD) runners
-
----
-
-## 📦 Usage
-
-Add the following job to any workflow where you want stale queued runs to be automatically
-cancelled.
+Cancel the GitHub Actions workflow runs of **one repository** that have not started (`queued` by
+default) for longer than a number of hours. It never touches a run in progress or a run that is
+younger than the limit.
 
 ```yaml
 jobs:
   cancel-stale-runs:
     runs-on: ubuntu-latest
+    permissions:
+      actions: write
     steps:
-      - uses: durandtibo/cancel-queued-runs-action@v1.9
+      - uses: durandtibo/cancel-queued-runs-action@v3.0.1
         with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-          repo: ${{ github.repository }}
-          max_age_hours: 24
+          max-age-hours: 24
 ```
 
----
+Releases are immutable exact version tags (`v3.0.1`, ...): there is no floating tag, so upgrade by
+changing the version. For the best supply-chain safety, pin the commit SHA of a release.
+The job needs `actions: write` (it includes read). `gh` and `jq` are used and are on the
+GitHub-hosted runners (Linux and macOS; Windows is not supported).
+
+A workflow attaches a source archive and its Sigstore bundle (`.sigstore.json`) to each new
+release. Check a downloaded archive with
+`gh attestation verify <archive> --repo durandtibo/cancel-queued-runs-action`.
 
 ## 🛠 Inputs
 
-| Name            | Required | Default | Description                                                                   |
-| --------------- | -------- | ------- | ----------------------------------------------------------------------------- |
-| `github_token`  | ✅ Yes   | –       | Token with `actions:write` permissions, usually `${{ secrets.GITHUB_TOKEN }}` |
-| `repo`          | ✅ Yes   | –       | Repository in `owner/name` format                                             |
-| `max_age_hours` | ❌ No    | `24`    | Maximum number of hours a run is allowed to stay queued                       |
+| Input                       | Default                    | Description                                                                                                                                                            |
+| --------------------------- | -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `github-token`              | `${{ github.token }}`      | Token with actions:write permission on the target repository                                                                                                           |
+| `repo`                      | `${{ github.repository }}` | Target repository, owner/name                                                                                                                                          |
+| `max-age-hours`             | `24`                       | Runs older than this many hours are cancelled (positive integer, at most 87600). The age is measured from the last update of the run, so a re-run restarts it          |
+| `statuses`                  | `queued`                   | Comma-separated run statuses to consider, among queued, waiting, pending and requested                                                                                 |
+| `workflow`                  | `""`                       | Only the runs of this workflow: a file name (ci.yaml) or a numeric ID                                                                                                  |
+| `branch`                    | `""`                       | Only the runs of this head branch, given by name (case sensitive)                                                                                                      |
+| `event`                     | `""`                       | Only the runs triggered by this event (push, schedule, ...)                                                                                                            |
+| `force-cancel-buffer-hours` | `3`                        | Hours after max-age-hours from which /force-cancel is tried when /cancel is refused with an unexpected error (non-negative integer, 0 means right after max-age-hours) |
+| `fail-on-error`             | `true`                     | "true" or "false". If "false", a run that could not be cancelled is a warning, not a failure                                                                           |
+| `dry-run`                   | `false`                    | "true" or "false". If "true", log the runs that would be cancelled and cancel nothing                                                                                  |
 
----
+Booleans accept exactly `true` and `false`; anything else fails the step. Every input is validated
+before the first API call.
+
+## 📤 Outputs
+
+| Output              | Description                                                                       |
+| ------------------- | --------------------------------------------------------------------------------- |
+| `eligible-count`    | Number of runs older than max-age-hours (in a dry run: that would be cancelled)   |
+| `cancelled-count`   | Number of runs for which a cancel request was accepted (0 in a dry run)           |
+| `skipped-count`     | Number of runs that were gone or not cancellable anymore (HTTP 404 or 409)        |
+| `failed-count`      | Number of runs that could not be cancelled, or were left when GitHub rate limited |
+| `cancelled-run-ids` | JSON array of the cancelled run IDs, "[]" if none. Read it with fromJSON()        |
+
+`cancelled-count + skipped-count + failed-count = eligible-count`, except in a dry run. All the
+outputs are set once the inputs are valid, including after a failure to list the runs (counts `0`,
+ids `[]`), so a step with `continue-on-error` can read them. An invalid input sets no output.
+
+The action also writes a summary table with the first 50 runs: the cancelled ones, or in a dry run
+the ones that would be cancelled.
 
 ## ⏱ Examples
 
-### Example: cancel queued runs older than 6 hours
+Preview what would be cancelled (use it the first time):
 
 ```yaml
-- uses: durandtibo/cancel-queued-runs-action@v1.9
+- uses: durandtibo/cancel-queued-runs-action@v3.0.1
   with:
-    github_token: ${{ secrets.GITHUB_TOKEN }}
-    repo: ${{ github.repository }}
-    max_age_hours: 6
+    dry-run: true
 ```
 
-### Example: scheduled cleanup every hour
+Only the runs of one workflow, on one branch, triggered by one event:
 
 ```yaml
-name: Cancel stale queued runs
+- uses: durandtibo/cancel-queued-runs-action@v3.0.1
+  with:
+    max-age-hours: 12
+    workflow: ci.yaml
+    branch: main
+    event: push
+```
 
+Every hour, and also the runs that wait for an approval or a concurrency slot:
+
+```yaml
 on:
   schedule:
     - cron: "0 * * * *"
-  workflow_dispatch:
-
-permissions:
-  actions: write
-  contents: read
-
 jobs:
   cleanup:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: write
     steps:
-      - uses: durandtibo/cancel-queued-runs-action@v1.9
+      - id: cancel
+        uses: durandtibo/cancel-queued-runs-action@v3.0.1
         with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-          repo: ${{ github.repository }}
-          max_age_hours: 12
+          statuses: queued,waiting
+      - run: echo "Cancelled ${{ steps.cancel.outputs.cancelled-count }} run(s)"
 ```
 
-### More Examples
-
-For additional use cases and complete workflow examples, see the [examples/](examples/) directory:
-
-- **[Basic Usage](examples/basic-usage.yaml)** - Simple integration in any workflow
-- **[Scheduled Cleanup](examples/scheduled-cleanup.yaml)** - Automated cleanup on a schedule
-- **[Multi-Repository](examples/multi-repo-cleanup.yaml)** - Clean up multiple repos with matrix strategy
-- **[CI Integration](examples/ci-integration.yaml)** - Integrate with existing CI/CD pipelines
-- **[Custom Permissions](examples/custom-permissions.yaml)** - Use custom tokens and permissions
-
----
+Several repositories: see [examples/multi-repo-cleanup.yaml](examples/multi-repo-cleanup.yaml). More
+in [examples/](examples/).
 
 ## 🧩 How It Works
 
-1. **Fetch Queued Runs**: Uses the GitHub API to list all workflow runs with status `queued`
-2. **Calculate Age**: Determines how long each run has been queued (in hours)
-3. **Filter**: Identifies runs older than the configured `max_age_hours`
-4. **Cancel**: Sends cancellation requests for eligible runs
-5. **Report**: Logs the status of each operation
+1. **Validate** every input, then `gh`, `jq` and the token.
+2. **Cutoff**: compute the instant `max-age-hours` ago, once, so every run is compared with the
+   same instant.
+3. **List** the runs of each status (and `workflow`, `branch`, `event` when set) created before the
+   cutoff, one paginated request per status.
+4. **Select** the runs whose last update (`updated_at`) is strictly older than the cutoff, sorted
+   oldest first. This is the only rule. The age is measured from `updated_at`, so a run that was created
+   long ago but re-run recently (for example after a failure) is **not** cancelled.
+5. **Cancel** each run with `POST /actions/runs/{id}/cancel`, one second apart (nothing is sent in a
+   dry run). If `/cancel` fails with an unexpected error and the run is older than
+   `max-age-hours + force-cancel-buffer-hours`, `/force-cancel` is sent once.
+6. **Report**: set the outputs, write the summary, and fail if a run could not be cancelled (unless
+   `fail-on-error` is `false`).
 
-The action uses the GitHub CLI (`gh`) internally to interact with GitHub's Actions API. It includes
-cross-platform timestamp parsing to work correctly on both Linux (GNU date) and macOS (BSD date).
+A run that is gone or finished between the listing and the request (HTTP 404 or 409) is skipped with
+a warning, not a failure. Running the action twice gives the same end state.
 
-### Cancellation Strategy
+## 🚧 Limitations
 
-The action uses a two-tier cancellation approach:
-
-- **Standard Cancel**: For runs between `max_age_hours` and `max_age_hours + 3` hours old
-  - Uses the standard `/cancel` endpoint
-  - Graceful cancellation for recently queued runs
-
-- **Force Cancel**: For runs older than `max_age_hours + 3` hours
-  - Uses the `/force-cancel` endpoint
-  - More aggressive approach necessary for very old, stuck runs
-
-**Example**: If `max_age_hours: 24`:
-
-- Runs queued 25-27 hours: Standard cancel
-- Runs queued >27 hours: Force cancel
-
-This design helps handle edge cases where runs have been stuck in the queue for extended periods.
-
----
-
-## 🔧 Troubleshooting
-
-### Action fails with "gh: command not found"
-
-**Solution**: This should not happen on GitHub-hosted runners. If you're using a self-hosted runner,
-ensure the GitHub CLI is installed.
-See [GitHub CLI installation](https://cli.github.com/manual/installation).
-
-### Cancellation returns status code 500
-
-**Cause**: Very old workflow runs (several months old) may fail to cancel due to GitHub API
-limitations.
-
-**Solution**: These runs may need to be manually deleted. See [dev/README.md](dev/README.md) for
-notes on handling stale runs.
-
-### Permission denied error
-
-**Cause**: Insufficient permissions for the GitHub token.
-
-**Solution**: Ensure your workflow has the required permissions:
-
-```yaml
-permissions:
-  actions: write
-  contents: read
-```
-
-### No runs are being cancelled
-
-**Check**:
-
-1. Verify you have queued runs older than `max_age_hours`
-2. Check the action logs to see what runs were found
-3. Ensure the repository name format is correct (`owner/name`)
-
----
-
-## ❓ FAQ
-
-### Can this action cancel running workflows?
-
-No, this action only cancels workflow runs in the **queued** state. Running or completed workflows
-are not affected.
-
-### Will it cancel the workflow that calls this action?
-
-No, the action only processes runs that were queued before it starts executing. The workflow calling
-this action is typically in a "running" state, not "queued".
-
-### Can I use this for multiple repositories?
-
-Yes, you can either:
-
-- Set up the action in each repository
-- Use a centralized workflow with a matrix strategy to target multiple repositories
-- See `dev/run_for_repos.sh` for batch processing examples
-
-### Does this work with private repositories?
-
-Yes, as long as the provided token has the necessary permissions for the target repository.
-
-### What happens if a run is cancelled while transitioning from queued to running?
-
-The GitHub API handles this gracefully. If a run starts executing between the time it's identified
-and when the cancel request is sent, the cancellation may fail (with a non-202 status code), but
-this won't cause the action to error.
-
----
-
-## ⚠️ Limitations
-
-- **Queue Status Only**: Only cancels runs in the `queued` state, not `in_progress` or other states
-- **Single Repository**: Each action invocation targets one repository (use multiple steps or matrix
-  strategies for multiple repos)
-- **API Rate Limits**: Subject to GitHub API rate limits (generally not an issue for typical usage)
-- **Very Old Runs**: Runs that are extremely old (several months) may fail to cancel via the API
-- **Permissions Required**: Needs `actions:write` permission, which may not be available in some
-  restricted environments
-- **Pagination**: Fetches up to 100 queued runs per page (uses automatic pagination)
-
----
+- Runs that have not started only (`queued`, and optionally `waiting`, `pending`, `requested`), in
+  one repository.
+- GitHub lists at most 1000 runs per status and per execution. GitHub does not
+  document the order, so the 1000 listed may not be the oldest. The cancelled runs leave the queue,
+  so the next execution continues (the action warns).
+- A run that GitHub refuses to cancel stays in the queue and shows up in `skipped-count`. A run
+  with no job (HTTP 409 at every execution) can only be removed by deleting it, which the action
+  does not do:
+  `gh api -X DELETE /repos/OWNER/REPO/actions/runs/RUN_ID` (the run and its history are lost).
+- Nothing is retried. A rate limit stops the execution and the runs left are counted in
+  `failed-count`; a failure to list the runs fails the step. The next scheduled execution continues.
+  Set `timeout-minutes` for a big backlog: one second is waited per cancelled run.
 
 ## 🤝 Contributing
 
-Contributions are welcome! Please see [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines.
-
-For questions or suggestions, you can
-submit [GitHub Issues](https://github.com/durandtibo/cancel-queued-runs-action/issues).
-We will reply to you as soon as possible. Thank you very much.
-
----
+See [CONTRIBUTING.md](CONTRIBUTING.md). Release notes are on the
+[GitHub releases page](https://github.com/durandtibo/cancel-queued-runs-action/releases).
 
 ## License
 

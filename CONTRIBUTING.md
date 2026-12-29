@@ -8,7 +8,8 @@ Thank you for your interest in contributing to this project! We welcome contribu
 
 If you encounter a bug or have a feature request:
 
-1. Check the [existing issues](https://github.com/durandtibo/cancel-queued-runs-action/issues) to see if it has already been reported
+1. Check the [existing issues](https://github.com/durandtibo/cancel-queued-runs-action/issues)
+   to see if it has already been reported
 2. If not, create a new issue with a clear title and description
 3. Include any relevant information:
    - Steps to reproduce (for bugs)
@@ -25,6 +26,8 @@ If you encounter a bug or have a feature request:
    - Update documentation as needed
 3. **Test your changes**:
    - Run shellcheck on modified scripts: `shellcheck scripts/*.sh`
+   - Run the unit tests: `bats --recursive tests` (see [Tests](#tests) below)
+   - Check that the tests detect breakages of the script: `make mutation-check`
    - Test the action locally if possible
 4. **Commit your changes**:
    - Use clear and descriptive commit messages
@@ -56,15 +59,6 @@ export MAX_AGE_HOURS=24  # optional
 ./scripts/cancel.sh
 ```
 
-### Testing Multiple Repositories
-
-For testing across multiple repositories:
-
-1. Add repository names to `dev/repos.txt` (one per line in `owner/name` format)
-2. Run: `./dev/run_for_repos.sh`
-
-See [dev/README.md](dev/README.md) for more details on development and debugging.
-
 ### Running Tests
 
 The project uses BATS (Bash Automated Testing System) for unit tests:
@@ -81,8 +75,26 @@ brew install bats-core
 bats --recursive tests
 
 # Run specific test file
-bats tests/to_unix_ts.bats
+bats tests/cancel_run.bats
 ```
+
+## Tests
+
+- One file per behaviour group in `tests/` (`validate.bats`, `select_stale.bats`, ...). They use one
+  fake `gh`, `tests/helpers/fake_gh`: a table of `METHOD|GLOB|CODE|BODY` rules and a log of the
+  calls (see the helpers in `tests/helpers/common.bash`). Time is injected, never mocked.
+- The local bash can be 3.2 (macOS): a failing `[[ ... ]]` or `! cmd` that is not the last command
+  of a test does not fail it. End such assertions with `|| false`; `make lint-bats` checks it.
+- `make mutation-check` breaks `scripts/cancel.sh` on purpose, one decision at a time, and every
+  mutation must make a test fail. The mutations are in `dev/mutants.txt`
+  (`name@@test files@@sed -E expression`): add one when you add a decision, anchored on a short
+  token, not on a whole line. `SURVIVED` means a test does not check what its name says.
+- The action tests (`ci-action.yaml`) use the real `gh` and never cancel a run. Their cases are the
+  rows of `tests/action_cases.json` (`id`, `inputs`, `expect`, `outputs`, `released`), checked by
+  `dev/check_action_case.sh`: add a row, not a job. A row with an invalid value proves that an input
+  reaches the script. The effect of an input is a unit test with the fake `gh`.
+- `tests/action_readme_sync.bats` keeps the inputs and outputs of `action.yaml` and `README.md`
+  identical (names, defaults and descriptions): update both.
 
 ## Code Style
 
@@ -98,13 +110,13 @@ bats tests/to_unix_ts.bats
 When making changes, please update relevant documentation:
 
 - Update [README.md](README.md) for user-facing changes
-- Update [CHANGELOG.md](../CHANGELOG.md) with your changes
-- Add examples to [examples/](../examples/) for new use cases
-- Update [dev/README.md](dev/README.md) for development-related information
+- Add examples to [examples/](examples/) for new use cases (the history is in the
+  [release notes](https://github.com/durandtibo/cancel-queued-runs-action/releases))
 
 ## Code of Conduct
 
-This project follows the [Contributor Covenant Code of Conduct](CODE_OF_CONDUCT.md). By participating, you are expected to uphold this code.
+This project follows the [Contributor Covenant Code of Conduct](CODE_OF_CONDUCT.md). By
+participating, you are expected to uphold this code.
 
 ## Questions?
 

@@ -1,41 +1,81 @@
 name: "cancel-queued-runs"
-
-description: >
-  Automatically cancel GitHub Actions workflow runs that have been queued longer than
-  a configurable number of hours
-
+description: "Cancel the workflow runs that have not started for longer than a number of hours"
 author: "Thibaut Durand"
-
 branding:
   icon: "clock"
   color: "blue"
 
 inputs:
-  github_token:
-    description: "GitHub token with actions:write permission."
-    required: true
-
+  github-token:
+    description: "Token with actions:write permission on the target repository"
+    default: ${{ github.token }}
   repo:
+    description: "Target repository, owner/name"
+    default: ${{ github.repository }}
+  max-age-hours:
     description: >
-      Target repository in owner/name format (e.g., 'octocat/hello-world').
-    required: true
-
-  max_age_hours:
-    description: >
-      Maximum number of hours a workflow run is allowed to stay queued before being
-      cancelled. Must be a positive integer. The action uses standard cancel for runs
-      between max_age_hours and max_age_hours+3, and force-cancel for runs older than
-      max_age_hours+3 hours.
+      Runs older than this many hours are cancelled (positive integer, at most 87600). The age is measured from
+      the last update of the run, so a re-run restarts it
     default: "24"
-    required: false
+  statuses:
+    description: >
+      Comma-separated run statuses to consider, among queued, waiting, pending and requested
+    default: "queued"
+  workflow:
+    description: "Only the runs of this workflow: a file name (ci.yaml) or a numeric ID"
+    default: ""
+  branch:
+    description: "Only the runs of this head branch, given by name (case sensitive)"
+    default: ""
+  event:
+    description: "Only the runs triggered by this event (push, schedule, ...)"
+    default: ""
+  force-cancel-buffer-hours:
+    description: >
+      Hours after max-age-hours from which /force-cancel is tried when /cancel is refused with an
+      unexpected error (non-negative integer, 0 means right after max-age-hours)
+    default: "3"
+  fail-on-error:
+    description: >
+      "true" or "false". If "false", a run that could not be cancelled is a warning, not a failure
+    default: "true"
+  dry-run:
+    description: >
+      "true" or "false". If "true", log the runs that would be cancelled and cancel nothing
+    default: "false"
+
+outputs:
+  eligible-count:
+    description: "Number of runs older than max-age-hours (in a dry run: that would be cancelled)"
+    value: ${{ steps.cancel.outputs.eligible-count }}
+  cancelled-count:
+    description: "Number of runs for which a cancel request was accepted (0 in a dry run)"
+    value: ${{ steps.cancel.outputs.cancelled-count }}
+  skipped-count:
+    description: "Number of runs that were gone or not cancellable anymore (HTTP 404 or 409)"
+    value: ${{ steps.cancel.outputs.skipped-count }}
+  failed-count:
+    description: "Number of runs that could not be cancelled, or were left when GitHub rate limited"
+    value: ${{ steps.cancel.outputs.failed-count }}
+  cancelled-run-ids:
+    description: 'JSON array of the cancelled run IDs, "[]" if none. Read it with fromJSON()'
+    value: ${{ steps.cancel.outputs.cancelled-run-ids }}
 
 runs:
   using: "composite"
   steps:
-    - name: Run cancel script
+    - name: Cancel the stale runs
+      id: cancel
       shell: bash
       run: ${{ github.action_path }}/scripts/cancel.sh
       env:
-        GH_TOKEN: ${{ inputs.github_token }}
+        GH_TOKEN: ${{ inputs.github-token }}
         REPO: ${{ inputs.repo }}
-        MAX_AGE_HOURS: ${{ inputs.max_age_hours }}
+        MAX_AGE_HOURS: ${{ inputs.max-age-hours }}
+        FORCE_BUFFER_HOURS: ${{ inputs.force-cancel-buffer-hours }}
+        STATUSES: ${{ inputs.statuses }}
+        WORKFLOW: ${{ inputs.workflow }}
+        BRANCH: ${{ inputs.branch }}
+        EVENT: ${{ inputs.event }}
+        FAIL_ON_ERROR: ${{ inputs.fail-on-error }}
+        DRY_RUN: ${{ inputs.dry-run }}

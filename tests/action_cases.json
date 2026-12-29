@@ -1,0 +1,165 @@
+[
+  {
+    "id": "default-dry-run",
+    "inputs": {
+      "dry-run": "true"
+    },
+    "expect": "success",
+    "released": true
+  },
+  {
+    "id": "huge-age",
+    "inputs": {
+      "max-age-hours": "87600",
+      "dry-run": "true"
+    },
+    "expect": "success",
+    "released": true,
+    "eligible-count": "0"
+  },
+  {
+    "id": "all-statuses",
+    "inputs": {
+      "statuses": "queued,waiting,pending,requested",
+      "dry-run": "true"
+    },
+    "expect": "success",
+    "released": true
+  },
+  {
+    "id": "invalid-age",
+    "inputs": {
+      "max-age-hours": "not-a-number"
+    },
+    "expect": "failure",
+    "released": true,
+    "outputs": "unset"
+  },
+  {
+    "id": "invalid-age-bound",
+    "inputs": {
+      "max-age-hours": "87601"
+    },
+    "expect": "failure",
+    "released": true,
+    "outputs": "unset"
+  },
+  {
+    "id": "invalid-status",
+    "inputs": {
+      "statuses": "running"
+    },
+    "expect": "failure",
+    "released": true,
+    "outputs": "unset"
+  },
+  {
+    "id": "invalid-workflow",
+    "inputs": {
+      "workflow": "a/b",
+      "dry-run": "true"
+    },
+    "expect": "failure",
+    "released": true,
+    "outputs": "unset"
+  },
+  {
+    "id": "invalid-branch",
+    "inputs": {
+      "branch": "a\nb",
+      "dry-run": "true"
+    },
+    "expect": "failure",
+    "released": true,
+    "outputs": "unset"
+  },
+  {
+    "id": "invalid-event",
+    "inputs": {
+      "event": "a\nb",
+      "dry-run": "true"
+    },
+    "expect": "failure",
+    "released": true,
+    "outputs": "unset"
+  },
+  {
+    "id": "invalid-force-buffer",
+    "inputs": {
+      "force-cancel-buffer-hours": "-1"
+    },
+    "expect": "failure",
+    "released": true,
+    "outputs": "unset"
+  },
+  {
+    "id": "invalid-fail-on-error",
+    "inputs": {
+      "fail-on-error": "yes",
+      "dry-run": "true"
+    },
+    "expect": "failure",
+    "released": true,
+    "outputs": "unset"
+  },
+  {
+    "id": "invalid-bool",
+    "inputs": {
+      "dry-run": "yes"
+    },
+    "expect": "failure",
+    "released": true,
+    "outputs": "unset"
+  },
+  {
+    "id": "invalid-repo",
+    "inputs": {
+      "repo": "not-a-repo",
+      "dry-run": "true"
+    },
+    "expect": "failure",
+    "released": true,
+    "outputs": "unset"
+  },
+  {
+    "id": "unknown-repo",
+    "inputs": {
+      "repo": "durandtibo/no-such-repository",
+      "dry-run": "true"
+    },
+    "expect": "failure",
+    "released": true,
+    "outputs": "zero"
+  },
+  {
+    "id": "unknown-workflow",
+    "inputs": {
+      "workflow": "no-such-file.yaml",
+      "dry-run": "true"
+    },
+    "expect": "failure",
+    "released": true,
+    "outputs": "zero"
+  },
+  {
+    "id": "bad-token",
+    "inputs": {
+      "github-token": "invalid",
+      "dry-run": "true"
+    },
+    "expect": "failure",
+    "released": true,
+    "outputs": "zero"
+  },
+  {
+    "id": "fail-on-error-false",
+    "inputs": {
+      "workflow": "no-such-file.yaml",
+      "fail-on-error": "false",
+      "dry-run": "true"
+    },
+    "expect": "failure",
+    "released": true,
+    "outputs": "zero"
+  }
+]

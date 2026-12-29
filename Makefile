@@ -1,48 +1,31 @@
-SHELL=/bin/bash
+SHELL = /bin/bash
 
-# Makefile for project formatting and linting
-#
-# Available targets:
-#   help    - Display this help message
-#   format  - Run all formatting and linting checks
+# .make/ is not exported in the release archive (see .gitattributes), so skip it when it is missing.
+-include .make/all.mk
 
-.PHONY : help
-help :
-	@echo "Project Formatting & Linting - Available Make Targets"
-	@echo ""
-	@echo "  make help    - Display this help message"
-	@echo "  make format  - Run formatting and linting checks"
-	@echo ""
-	@echo "Formatting tools used:"
-	@echo "  - markdownlint: Validates Markdown files"
-	@echo "  - shellcheck: Lints shell scripts"
-	@echo "  - shfmt: Formats shell scripts"
-	@echo "  - prettier: Formats various file types"
-	@echo "  - yamllint: Validates YAML files"
-	@echo ""
+.PHONY: lint-bats
+lint-bats: ## Check that the bats assertions do not pass vacuously on bash 3.2
+	./dev/check_bats_assertions.sh tests
 
-.PHONY : format
-format :
-	@echo "🔍 Running markdownlint on Markdown files..."
-	markdownlint **/*.md
-	@echo "✅ Markdownlint passed"
-	@echo ""
-	@echo "🐚 Running shellcheck on shell scripts..."
-	shellcheck **/*.sh
-	@echo "✅ Shellcheck passed"
-	@echo ""
-	@echo "🔧 Running shfmt to format shell scripts..."
-	shfmt -l -w **/*.sh
-	@echo "✅ Shell formatting complete"
-	@echo ""
-	@echo "✨ Running prettier to format files..."
-	prettier --write .
-	@echo "✅ Prettier formatting complete"
-	@echo ""
-	@echo "🔍 Running yamllint on YAML files..."
-	yamllint -f colored .
-	@echo "✅ Yamllint passed"
-	@echo ""
-	@echo "🎉 All format checks passed!"
+.PHONY: mutation-check
+mutation-check: ## Check that the bats tests detect deliberate breakages of the script
+	./dev/mutation_check.sh
 
-.DEFAULT_GOAL := help
+.PHONY: check-export
+check-export: ## Check that the archive has the files the action needs and ignores the big directories
+	./dev/check_export.sh
+
+.PHONY: check-gh-contract
+check-gh-contract: ## Check, with the real gh, how a failed POST reports its HTTP code (needs GH_TOKEN)
+	./dev/check_gh_contract.sh
+
+.PHONY: test
+test: ## Run the bats tests
+	bats --recursive tests
+
+.PHONY: all
+all: format lint test ## Format, lint and test
+
+.PHONY: clean
+clean: ## Remove the temporary files (see .gitignore)
+	rm -f ./*.tmp ./*.bak ./*.log

@@ -1,283 +1,269 @@
 #!/usr/bin/env bash
 #
-# Cancel Queued Workflow Runs
+# Cancel the workflow runs of one repository that have not started (queued by
+# default) for longer than MAX_AGE_HOURS. The age is measured from updated_at, so
+# a re-run restarts it; a run is cancelled only if updated_at is strictly older.
 #
-# This script cancels GitHub Actions workflow runs that have been queued
-# longer than a specified maximum age (in hours).
+# Inputs are the environment variables of action.yaml (REPO, MAX_AGE_HOURS,
+# FORCE_BUFFER_HOURS, STATUSES, WORKFLOW, BRANCH, EVENT, FAIL_ON_ERROR, DRY_RUN,
+# GH_TOKEN), validated before the first API call. Outputs go to $GITHUB_OUTPUT
+# (see action.yaml) and a summary to $GITHUB_STEP_SUMMARY.
 #
-# Environment Variables:
-#   GH_TOKEN - GitHub token with actions:write permission (required)
-#   REPO - Repository in owner/name format (required)
-#   MAX_AGE_HOURS - Maximum queue age in hours (default: 24)
-#
-# Exit Codes:
-#   0 - Success (all eligible runs cancelled)
-#   1 - One or more cancellations failed
-#
+# Exit codes: 0 success; 1 invalid input, runs that cannot be listed, or a run
+# that could not be cancelled (unless FAIL_ON_ERROR is false).
 
 set -euo pipefail
 
 MAX_AGE_HOURS="${MAX_AGE_HOURS:-24}"
+FORCE_BUFFER_HOURS="${FORCE_BUFFER_HOURS:-3}"
+STATUSES="${STATUSES:-queued}"
+WORKFLOW="${WORKFLOW:-}"
+BRANCH="${BRANCH:-}"
+EVENT="${EVENT:-}"
+FAIL_ON_ERROR="${FAIL_ON_ERROR:-true}"
+DRY_RUN="${DRY_RUN:-false}"
 
-# ----------------------------
-# Cross-platform timestamp parser
-# Handles both GNU date (Linux) and BSD date (macOS)
-# ----------------------------
-# Converts ISO 8601 timestamp to Unix timestamp
-# Args:
-#   $1 - ISO 8601 timestamp (e.g., "2025-01-15T10:30:00Z")
-# Returns:
-#   Unix timestamp (seconds since epoch)
-to_unix_ts() {
-	local ts="$1"
-
-	# Empty input returns 0
-	if [ -z "$ts" ]; then
-		echo 0
-		return
-	fi
-
-	if date -d "$ts" +%s >/dev/null 2>&1; then
-		# Linux (GNU date)
-		date -d "$ts" -u +%s
-	else
-		# macOS (BSD date)
-		date -j -u -f "%Y-%m-%dT%H:%M:%SZ" "$ts" +%s
-	fi
+# Print an error annotation and fail (the callers write "|| return 1")
+die() {
+	echo "::error::$*" >&2
+	return 1
 }
 
-# Logs the HTTP status code with appropriate emoji and message
-# Args:
-#   $1 - HTTP status code
-#   $2 - Workflow run ID
-log_status() {
-	local status_code="$1"
-	local run_id="$2"
-
-	case "$status_code" in
-	202)
-		echo "✅ Status code: $status_code - Cancellation request accepted for run $run_id"
-		;;
-	500)
-		echo "❌ Status code: $status_code - Internal error for run $run_id"
-		;;
-	*)
-		echo "❌ Status code: $status_code for run $run_id"
-		;;
+# Check the variable named $1 against the rule $2: pint (positive integer, at
+# most $3 when given), nint, bool, statuses, repo, workflow or line (one line,
+# used for the values sent as fields)
+require() {
+	local name="$1" value="${!1:-}" ok=false
+	case "$2" in
+	pint) [[ $value =~ ^[1-9][0-9]*$ ]] && [ "${#value}" -le 9 ] && [ "$value" -le "${3:-999999999}" ] && ok=true ;;
+	nint) [[ $value =~ ^(0|[1-9][0-9]*)$ ]] && ok=true ;;
+	bool) [[ $value == true || $value == false ]] && ok=true ;;
+	statuses) [[ ${value// /} =~ ^(queued|waiting|pending|requested)(,(queued|waiting|pending|requested))*$ ]] && ok=true ;;
+	repo) [[ $value =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ && ! $value =~ ^\.{1,2}/ && ! $value =~ /\.{1,2}$ ]] && ok=true ;;
+	workflow) [[ -z $value || ($value =~ ^[A-Za-z0-9_.-]+$ && $value != . && $value != ..) ]] && ok=true ;;
+	line) [[ $value != *$'\n'* && $value != *$'\r'* ]] && ok=true ;;
 	esac
+	[ "$ok" = true ] || die "$name is not valid for the rule '$2${3:+ (at most $3)}' (got '$value')"
 }
 
-# ----------------------------
-# Fetch queued runs from GitHub API
-# Uses pagination to handle repositories with many queued runs
-# ----------------------------
-fetch_runs() {
-	gh api \
-		-H "Accept: application/vnd.github+json" \
-		"/repos/$REPO/actions/runs?status=queued&per_page=100" \
-		--paginate \
-		--jq '.workflow_runs[] | {id: .id, updated_at: .updated_at}'
+# Validate every input, then the tools and the credentials, before any API call
+validate_all() {
+	local cmd
+	for cmd in gh jq; do
+		command -v "$cmd" >/dev/null 2>&1 || {
+			die "Required command not found: $cmd"
+			return 1
+		}
+	done
+	require MAX_AGE_HOURS pint 87600 || return 1
+	require FORCE_BUFFER_HOURS nint || return 1
+	require STATUSES statuses || return 1
+	require FAIL_ON_ERROR bool || return 1
+	require DRY_RUN bool || return 1
+	require REPO repo || return 1
+	require WORKFLOW workflow || return 1
+	require BRANCH line || return 1
+	require EVENT line || return 1
+	if [ -z "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ] && ! gh auth status >/dev/null 2>&1; then
+		die "No GitHub credentials found: provide a token (GH_TOKEN) or run 'gh auth login'"
+	fi
 }
 
-# ----------------------------
-# Cancel a run normally
-# ----------------------------
+# Print the ISO 8601 UTC time MAX_AGE_HOURS before $1 (epoch seconds, default: now)
+cutoff() {
+	jq -nr --argjson n "${1:-null}" --argjson h "$MAX_AGE_HOURS" '(($n // now) - $h * 3600) | floor | todate'
+}
+
+# Print {id, updated_at} lines of the candidate runs, one listing per distinct
+# status. $1: cutoff. The server only returns the runs created before it, which
+# includes every stale run (updated_at >= created_at); select_stale decides.
+list_stale() {
+	local path="/repos/$REPO/actions/runs" status seen=" " out
+	local -a extra=()
+	if [ -n "$WORKFLOW" ]; then path="/repos/$REPO/actions/workflows/$WORKFLOW/runs"; fi
+	if [ -n "$BRANCH" ]; then extra+=(-f "branch=$BRANCH"); fi
+	if [ -n "$EVENT" ]; then extra+=(-f "event=$EVENT"); fi
+	for status in ${STATUSES//[ ,]/ }; do
+		case "$seen" in *" $status "*) continue ;; esac
+		seen="$seen$status "
+		out=$(gh api --method GET "$path" --paginate -f status="$status" -f per_page=100 \
+			-f "created=<$1" ${extra[@]+"${extra[@]}"} --jq '.workflow_runs[] | {id, updated_at}') || return 1
+		[ -z "$out" ] && continue
+		printf '%s\n' "$out"
+		if [ "$(printf '%s\n' "$out" | grep -c .)" -ge 1000 ]; then
+			echo "::warning title=Run list truncated::GitHub lists at most 1000 runs per status: older '$status' runs may be missing, the next execution continues" >&2
+		fi
+	done
+}
+
+# Print the number of runs in the statuses of STATUSES whatever their age (the
+# runs "found"), or - when GitHub cannot say. Only used for the log line.
+count_found() {
+	local path="/repos/$REPO/actions/runs" status seen=" " n total=0
+	if [ -n "$WORKFLOW" ]; then path="/repos/$REPO/actions/workflows/$WORKFLOW/runs"; fi
+	local -a extra=()
+	if [ -n "$BRANCH" ]; then extra+=(-f "branch=$BRANCH"); fi
+	if [ -n "$EVENT" ]; then extra+=(-f "event=$EVENT"); fi
+	for status in ${STATUSES//[ ,]/ }; do
+		case "$seen" in *" $status "*) continue ;; esac
+		seen="$seen$status "
+		if ! n=$(gh api --method GET "$path" -f status="$status" -f per_page=1 \
+			${extra[@]+"${extra[@]}"} --jq '.total_count' 2>/dev/null); then
+			echo "-"
+			return 0
+		fi
+		[[ $n =~ ^[0-9]+$ ]] || {
+			echo "-"
+			return 0
+		}
+		total=$((total + n))
+	done
+	echo "$total"
+}
+
+# Read {id, updated_at} lines, print "id age_seconds" for the runs whose
+# updated_at is strictly before $1 (cutoff), without duplicates, oldest first (within the listed runs).
+# $2: now (epoch seconds), only used for the age. ISO 8601 UTC strings compare
+# as plain strings.
+select_stale() {
+	jq -r -s --arg c "$1" --argjson now "$2" '
+		map(select(.updated_at | type == "string")) | unique_by(.id)
+		| map(select(.updated_at < $c)) | sort_by(.updated_at)
+		| .[] | "\(.id) \($now - (.updated_at | fromdateiso8601))"'
+}
+
+# Print $1 seconds as 25h12m3s (hours are not split into days).
+format_age() {
+	echo "$(($1 / 3600))h$(($1 % 3600 / 60))m$(($1 % 60))s"
+}
+
+# Cancel run $1 (age $2 in seconds) and print cancelled, skipped, rate-limited
+# or failed. gh api exits non-zero from HTTP 400 and writes "(HTTP nnn)" on
+# stderr. A 404 or 409 (gone, finished) is skipped; a 429, or a 403 about a rate
+# limit, stops the execution. After another error on /cancel, a run older than
+# MAX_AGE_HOURS + FORCE_BUFFER_HOURS is sent once to /force-cancel.
 cancel_run() {
-	local run_id="$1"
-
-	if [ -z "$run_id" ]; then
-		echo "❌ cancel_run error: run_id is empty" >&2
-		return 1
-	fi
-
-	gh api \
-		-X POST \
-		-H "Accept: application/vnd.github+json" \
-		"/repos/$REPO/actions/runs/$run_id/cancel" \
-		-i 2>/dev/null || true
+	local path="/repos/$REPO/actions/runs/$1" action out code
+	for action in cancel force-cancel; do
+		if out=$(gh api --method POST "$path/$action" 2>&1 >/dev/null </dev/null); then
+			echo cancelled
+			return 0
+		fi
+		code=$(printf '%s' "$out" | sed -nE 's/.*\(HTTP ([0-9]{3})\).*/\1/p' | head -n 1)
+		if [[ $code == 404 || $code == 409 ]]; then
+			echo skipped
+			return 0
+		fi
+		if [[ $code == 429 ]] || { [[ $code == 403 ]] && grep -qi 'rate limit' <<<"$out"; }; then
+			echo rate-limited
+			return 0
+		fi
+		echo "  $action of run $1 failed: $out" >&2
+		if [ "$action" = cancel ] && [ "$2" -gt $(((MAX_AGE_HOURS + FORCE_BUFFER_HOURS) * 3600)) ]; then continue; fi
+		break
+	done
+	echo failed
 }
 
-# ----------------------------
-# Force cancel a run
-# ----------------------------
-force_cancel_run() {
-	local run_id="$1"
-
-	if [ -z "$run_id" ]; then
-		echo "❌ cancel_run error: run_id is empty" >&2
-		return 1
-	fi
-
-	gh api \
-		-X POST \
-		-H "Accept: application/vnd.github+json" \
-		"/repos/$REPO/actions/runs/$run_id/force-cancel" \
-		-i 2>/dev/null || true
-}
-
-# ----------------------------
-# Extract HTTP status code from a full HTTP response
-# Args:
-#   $1 - Full HTTP response (string)
-# Returns:
-#   HTTP status code (e.g., 202, 500)
-# ----------------------------
-get_status_code() {
-	local response="$1"
-	# Extract the status code from the first line
-	echo "$response" | head -n1 | awk '{print $2}'
-}
-
-# ----------------------------
-# Compute the age in hours between two ISO 8601 timestamps
-# Args:
-#   $1 - ISO 8601 timestamp for "updated_at" (e.g., "2025-01-01T10:00:00Z")
-#   $2 - ISO 8601 timestamp for "now" (optional, defaults to current UTC time)
-# Returns:
-#   Age in hours (integer)
-# ----------------------------
-compute_age_hours() {
-	local updated_at="$1"
-	local now="${2:-$(date -u +"%Y-%m-%dT%H:%M:%SZ")}"
-
-	# Return -1 if any timestamp is empty
-	if [ -z "$updated_at" ] || [ -z "$now" ]; then
-		echo -1
-		return
-	fi
-
-	local updated_ts
-	local now_ts
-
-	updated_ts=$(to_unix_ts "$updated_at")
-	now_ts=$(to_unix_ts "$now")
-
-	echo $(((now_ts - updated_ts) / 3600))
-}
-
-# ----------------------------
-# Process a single workflow run
-# Cancels the run if needed and logs the result
-#
-# Uses a two-tier cancellation strategy:
-# 1. Standard cancel: MAX_AGE_HOURS < age <= MAX_AGE_HOURS + 3
-#    - Uses /cancel endpoint for recently queued runs
-# 2. Force cancel: age > MAX_AGE_HOURS + 3
-#    - Uses /force-cancel endpoint for very old runs
-#    - More aggressive approach needed for stuck runs
-#
-# Args:
-#   $1 - Run ID
-#   $2 - Age in hours
-# Globals:
-#   MAX_AGE_HOURS - Base threshold for cancellation
-# Returns:
-#   0 on success, 1 on failure (via exit code)
-# ----------------------------
-process_run() {
-	local run_id="$1"
-	local age_hours="$2"
-
-	# Do nothing if run_id is empty
-	if [ -z "$run_id" ]; then
-		return 0
-	fi
-
-	local response=""
-	local status_code=""
-
-	# Force-cancel runs older than MAX_AGE_HOURS + 3 hours
-	# The 3-hour buffer ensures standard cancellation is tried first
-	if [ "$age_hours" -gt $((MAX_AGE_HOURS + 3)) ]; then
-		echo "Force-cancelling run $run_id (age=$age_hours)..."
-		response=$(force_cancel_run "$run_id")
-	elif [ "$age_hours" -gt "$MAX_AGE_HOURS" ]; then
-		echo "Cancelling run $run_id (age=$age_hours)..."
-		response=$(cancel_run "$run_id")
-	else
-		# Age does not exceed thresholds, nothing to do
-		return 0
-	fi
-
-	status_code=$(get_status_code "$response")
-	log_status "$status_code" "$run_id"
-
-	if [ "$status_code" != "202" ]; then
-		echo "❌ Cancellation failed for run $run_id"
-		return 1
-	fi
-
-	return 0
-}
-
-# ----------------------------
-# Process all workflow runs
-# Args:
-#   $1 - JSON array stream from fetch_runs (line-delimited objects)
-# Returns:
-#   Exit code: 0 on success, 1 if any failures
-# ----------------------------
-process_all_runs() {
-	local runs_stream="$1"
-	local failed=0
-
-	# Use stdin redirection instead of a pipeline to avoid subshell issues
-	while read -r run; do
-		run_id=$(echo "$run" | jq -r '.id')
-		updated_at=$(echo "$run" | jq -r '.updated_at')
-
-		# skip invalid entries
-		if [ -z "$run_id" ] || [ -z "$updated_at" ]; then
+# Read "id age" lines, cancel the runs oldest first and print
+# "eligible cancelled skipped failed ids" (ids is a JSON array on one line).
+# One second separates two requests that write. A rate limit stops the loop:
+# the runs after it count as failed and the next execution takes them.
+cancel_all() {
+	local id age outcome eligible=0 cancelled=0 skipped=0 failed=0 ids="" stop=false
+	while read -r id age; do
+		[ -n "$id" ] || continue
+		eligible=$((eligible + 1))
+		if [ "$stop" = true ]; then
+			failed=$((failed + 1))
 			continue
 		fi
-
-		age_hours=$(compute_age_hours "$updated_at")
-		echo "Run $run_id has been queued for $age_hours hours."
-
-		# process the run and track failures
-		if ! process_run "$run_id" "$age_hours"; then
-			failed=$((failed + 1))
+		if [ "$DRY_RUN" = true ]; then
+			echo "[dry-run] Would cancel run $id (age ${age}s, $(format_age "$age"))" >&2
+			continue
 		fi
-	done <<<"$runs_stream"
-
-	# Return failure if any cancellations failed
-	if [ "$failed" -gt 0 ]; then
-		echo "❌ Error: $failed run(s) failed to cancel."
-		return 1
-	fi
-
-	return 0
+		if [ $((cancelled + skipped + failed)) -gt 0 ]; then sleep 1; fi
+		outcome=$(cancel_run "$id" "$age")
+		echo "Run $id (age ${age}s, $(format_age "$age")): $outcome" >&2
+		case "$outcome" in
+		cancelled)
+			cancelled=$((cancelled + 1))
+			ids="${ids:+$ids,}$id"
+			;;
+		skipped)
+			skipped=$((skipped + 1))
+			echo "::warning title=Run not cancelled::Run $id no longer exists or cannot be cancelled (HTTP 404 or 409)" >&2
+			;;
+		rate-limited)
+			failed=$((failed + 1))
+			stop=true
+			echo "::warning title=Rate limited::GitHub rate limited the requests: the runs after $id are left for the next execution" >&2
+			;;
+		*) failed=$((failed + 1)) ;;
+		esac
+	done
+	echo "$eligible $cancelled $skipped $failed [$ids]"
 }
 
-# ----------------------------
-# Main workflow logic
-# ----------------------------
+# Write the five outputs: eligible cancelled skipped failed ids (no-op without $GITHUB_OUTPUT)
+write_outputs() {
+	[ -n "${GITHUB_OUTPUT:-}" ] || return 0
+	printf 'eligible-count=%s\ncancelled-count=%s\nskipped-count=%s\nfailed-count=%s\ncancelled-run-ids=%s\n' \
+		"$1" "$2" "$3" "$4" "$5" >>"$GITHUB_OUTPUT"
+}
+
+# Append one summary table (same arguments as write_outputs), with the first 50
+# runs of the array $5 as links: the cancelled runs, or in a dry run the eligible
+# ones (no-op without $GITHUB_STEP_SUMMARY)
+write_summary() {
+	[ -n "${GITHUB_STEP_SUMMARY:-}" ] || return 0
+	{
+		echo "### Cancel stale runs in \`$REPO\`"
+		echo
+		echo "Runs not updated for more than $MAX_AGE_HOURS hours, statuses \`${STATUSES// /}\`."
+		[ "$DRY_RUN" = true ] && echo "Dry run: nothing was cancelled."
+		echo
+		echo "| Eligible | Cancelled | Skipped | Failed |"
+		echo "| ---: | ---: | ---: | ---: |"
+		echo "| $1 | $2 | $3 | $4 |"
+		if [ "$5" != "[]" ]; then
+			echo
+			if [ "$DRY_RUN" = true ]; then echo "Would cancel:"; else echo "Cancelled:"; fi
+			echo
+			printf '%s' "$5" | jq -r --arg s "${GITHUB_SERVER_URL:-https://github.com}" --arg r "$REPO" \
+				'.[:50][] | "- [\(.)](\($s)/\($r)/actions/runs/\(.))"'
+		fi
+	} >>"$GITHUB_STEP_SUMMARY"
+}
+
 main() {
-	echo "⏱ Configured max age: ${MAX_AGE_HOURS} hours"
-	echo "🔎 Checking for stale queued workflow runs for ${REPO}..."
-
-	runs=$(fetch_runs)
-
-	run_count=$(echo "$runs" | jq -s 'length')
-	echo "Found $run_count queued workflow run(s)."
-
-	if [ "$run_count" -eq 0 ]; then
-		echo "✅ No queued runs found."
-		return 0
-	fi
-
-	# Process runs
-	if process_all_runs "$runs"; then
-		echo "✅ All eligible runs processed successfully."
-		return 0
-	else
+	validate_all || return 1
+	local now cut stale found eligible cancelled skipped failed ids
+	now=$(jq -nr 'now | floor')
+	cut=$(cutoff "$now")
+	echo "Cancelling the runs of $REPO not updated since $cut (more than $MAX_AGE_HOURS hours)..."
+	if ! stale=$(list_stale "$cut" | select_stale "$cut" "$now"); then
+		write_outputs 0 0 0 0 '[]'
+		die "Cannot list the workflow runs of $REPO (see the messages above)"
 		return 1
+	fi
+	found=$(count_found)
+	read -r eligible cancelled skipped failed ids <<<"$(cancel_all <<<"$stale")"
+	echo "Found: $found, eligible: $eligible, cancelled: $cancelled, skipped: $skipped, failed: $failed"
+	write_outputs "$eligible" "$cancelled" "$skipped" "$failed" "$ids"
+	if [ "$DRY_RUN" = true ]; then
+		ids=$(jq -R -s -c '[split("\n")[] | select(length > 0) | split(" ")[0] | tonumber]' <<<"$stale")
+	fi
+	write_summary "$eligible" "$cancelled" "$skipped" "$failed" "$ids"
+	if [ "$failed" -gt 0 ]; then
+		if [ "$FAIL_ON_ERROR" = true ]; then
+			die "$failed run(s) could not be cancelled"
+			return 1
+		fi
+		echo "::warning title=Cancellation failed::$failed run(s) could not be cancelled, but FAIL_ON_ERROR is false"
 	fi
 }
 
-# ----------------------------
-# Entry point
-# ----------------------------
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
-	main
+	main "$@"
 fi
